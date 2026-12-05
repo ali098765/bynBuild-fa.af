@@ -1,0 +1,66 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+
+      - name: Generate Android platform
+        run: |
+          flutter create --platforms=android --org com.livedub --project-name live_dub_gemini .
+          rm -rf test
+
+      - name: Apply Android config
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, shutil
+
+          d = 'android/app/src/main/kotlin/com/livedub/live_dub_gemini'
+          os.makedirs(d, exist_ok=True)
+          for f in glob.glob('native/*.kt'):
+              shutil.copy(f, d)
+
+          g = 'android/app/build.gradle'
+          if not os.path.exists(g):
+              g += '.kts'
+          s = open(g, encoding='utf-8').read()
+          s = re.sub(r'minSdk(Version)?\s*(=\s*)?flutter\.minSdkVersion', 'minSdk = 29', s)
+          assert 'minSdk = 29' in s, 'minSdk patch failed'
+          open(g, 'w', encoding='utf-8').write(s)
+
+          m = 'android/app/src/main/AndroidManifest.xml'
+          x = open(m, encoding='utf-8').read()
+          perms = ['INTERNET', 'RECORD_AUDIO', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PROJECTION',
+                   'POST_NOTIFICATIONS', 'SYSTEM_ALERT_WINDOW']
+          p = ''.join('    <uses-permission android:name="android.permission.%s"/>\n' % q for q in perms)
+          x = x.replace('<application', p + '    <application', 1)
+          x = x.replace('</application>',
+              '    <service android:name="com.livedub.live_dub_gemini.CaptureService" android:exported="false" '
+              'android:foregroundServiceType="mediaProjection"/>\n    </application>', 1)
+          x = re.sub(r'android:label="[^"]*"', 'android:label="مترجم Gemini"', x, count=1)
+          open(m, 'w', encoding='utf-8').write(x)
+          PY
+
+      - name: Build APK
+        run: flutter build apk --release --no-shrink
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
